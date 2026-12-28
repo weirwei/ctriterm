@@ -1,0 +1,92 @@
+"""Config and persisted state under ~/.ctriterm/."""
+from __future__ import annotations
+
+import json
+import os
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+
+HOME = Path(os.environ.get("CTRITERM_HOME", Path.home() / ".ctriterm"))
+CONFIG_PATH = HOME / "config.json"
+STATE_PATH = HOME / "state.json"
+SOCK_PATH = HOME / "ctl.sock"
+LOG_PATH = HOME / "bridge.log"
+
+
+@dataclass
+class Config:
+    allowed_open_ids: list[str] = field(default_factory=list)
+    default_cwd: str = "~"
+    kiro_cli: str = "kiro-cli"
+    lark_cli: str = "lark-cli"
+    caffeinate: bool = True
+    dirs: dict[str, str] = field(default_factory=dict)  # alias -> path
+
+    def resolve_dir(self, arg: str) -> str:
+        """Alias or path -> absolute path; empty arg means default_cwd."""
+        if not arg:
+            return expand(self.default_cwd)
+        return expand(self.dirs.get(arg, arg))
+
+    @classmethod
+    def load(cls) -> "Config":
+        data = json.loads(CONFIG_PATH.read_text()) if CONFIG_PATH.exists() else {}
+        known = {k: v for k, v in data.items() if k in cls.__dataclass_fields__}
+        return cls(**known)
+
+    def save(self) -> None:
+        HOME.mkdir(parents=True, exist_ok=True)
+        CONFIG_PATH.write_text(json.dumps(asdict(self), ensure_ascii=False, indent=2))
+
+
+@dataclass
+class State:
+    chat_id: str = ""            # Feishu p2p chat with the owner
+    session_id: str = ""         # kiro session shared between Feishu and terminal
+    cwd: str = ""                # working directory the session was created in
+    holder: str = "feishu"       # "feishu" | "terminal"
+    terminal_pid: int = 0
+
+    @classmethod
+    def load(cls) -> "State":
+        data = json.loads(STATE_PATH.read_text()) if STATE_PATH.exists() else {}
+        known = {k: v for k, v in data.items() if k in cls.__dataclass_fields__}
+        return cls(**known)
+
+    def save(self) -> None:
+        HOME.mkdir(parents=True, exist_ok=True)
+        tmp = STATE_PATH.with_suffix(".tmp")
+        tmp.write_text(json.dumps(asdict(self), ensure_ascii=False, indent=2))
+        tmp.replace(STATE_PATH)
+
+
+def expand(path: str) -> str:
+    return str(Path(os.path.expandvars(os.path.expanduser(path))).resolve())
+
+
+def pid_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def find_session_cwd(session_id: str) -> str | None:
+    """Look up the workspace a kiro session was created in (~/.kiro/sessions/*/<id>/session.json)."""
+    for meta in (Path.home() / ".kiro" / "sessions").glob(f"*/{session_id}/session.json"):
+        try:
+            data = json.loads(meta.read_text())
+        except Exception:
+            continue
+        for key in ("workspacePaths", "workspace_paths"):
+            paths = data.get(key) or data.get("_meta", {}).get(key)
+            if paths:
+                return paths[0]
+        if data.get("cwd"):
+            return data["cwd"]
+    return None

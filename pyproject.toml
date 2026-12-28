@@ -1,0 +1,14 @@
+[project]
+name = "ctriterm"
+version = "0.1.0"
+description = "Use one kiro-cli session from both Feishu and the terminal"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.scripts]
+ctriterm = "ctriterm.cli:main"
+ktake = "ctriterm.cli:ktake"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
