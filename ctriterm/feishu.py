@@ -19,12 +19,13 @@ class Feishu:
         self.lark_cli = lark_cli
         self.dry_send = os.environ.get("CTRITERM_DRY_SEND") == "1"
 
-    async def consume(self, on_message: Callable[[dict], Awaitable[None]]) -> None:
-        """Run `lark-cli event consume im.message.receive_v1` forever, restarting on exit."""
+    async def consume(self, on_message: Callable[[dict], Awaitable[None]],
+                      event_key: str = "im.message.receive_v1") -> None:
+        """Run `lark-cli event consume <event_key>` forever, restarting on exit."""
         backoff = 2
         while True:
             proc = await asyncio.create_subprocess_exec(
-                self.lark_cli, "event", "consume", "im.message.receive_v1", "--as", "bot",
+                self.lark_cli, "event", "consume", event_key, "--as", "bot",
                 # stdin must stay open: EOF makes an unbounded consume exit.
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
@@ -55,7 +56,7 @@ class Feishu:
                     await asyncio.wait_for(stderr_task, 3)
                 except asyncio.TimeoutError:
                     stderr_task.cancel()
-            log.warning("event consume exited (code %s); restarting in %ss", code, backoff)
+            log.warning("event consume %s exited (code %s); restarting in %ss", event_key, code, backoff)
             await asyncio.sleep(backoff)
             backoff = min(backoff * 2, 60)
 
@@ -132,16 +133,18 @@ class Feishu:
         log.info("downloaded %s -> %s (%d bytes, %s)", key, files[0].name, len(data), mime)
         return {"type": "image", "mimeType": mime, "data": base64.b64encode(data).decode()}
 
-    async def send(self, chat_id: str, text: str) -> None:
+    async def send(self, chat_id: str, text: str, user_id: str = "") -> None:
+        """Send to chat_id, or to user_id (open_id) when the chat isn't known yet."""
+        target = ["--chat-id", chat_id] if chat_id else (["--user-id", user_id] if user_id else [])
         text = text.strip() or "（空回复）"
         for chunk in split_text(text, MAX_CHUNK):
-            if self.dry_send or not chat_id:
+            if self.dry_send or not target:
                 log.info("[dry-send %s] %s", chat_id, chunk)
                 print(f"[send -> {chat_id}]\n{chunk}\n", flush=True)
                 continue
             proc = await asyncio.create_subprocess_exec(
                 self.lark_cli, "im", "+messages-send", "--as", "bot",
-                "--chat-id", chat_id, "--markdown", chunk,
+                *target, "--markdown", chunk,
                 stdin=asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,

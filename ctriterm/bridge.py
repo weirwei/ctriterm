@@ -52,7 +52,8 @@ class Bridge:
 
     # ------------------------------------------------------------------ util
     async def reply(self, text: str) -> None:
-        await self.feishu.send(self.state.chat_id, text)
+        owner = self.cfg.allowed_open_ids[0] if self.cfg.allowed_open_ids else ""
+        await self.feishu.send(self.state.chat_id, text, user_id=owner)
 
     def terminal_holds(self) -> bool:
         if self.state.holder != "terminal":
