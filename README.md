@@ -22,7 +22,7 @@ Leave your Mac running and talk to kiro from your phone through a Feishu bot. Wh
 - `kiro-cli` (tested with 3.14), logged in
 - [`lark-cli`](https://github.com/larksuite/cli) configured with a Feishu app that has:
   - bot capability, long-connection event subscription for `im.message.receive_v1`
-  - permissions to send messages, add reactions, read messages and download message resources
+  - permissions to send and update messages (interactive cards), add reactions, read messages and download message resources
 - No public IP needed: the bot uses Feishu's WebSocket long connection.
 
 > Only one long-connection client per Feishu app should be running. If another bridge (e.g. kiro2chat) uses the same app, stop it first, otherwise messages are delivered to one of them at random.
@@ -48,7 +48,17 @@ Stop it with `pkill -TERM -f 'ctriterm serve'`. The bridge runs `caffeinate -i` 
 
 ### In Feishu (private chat with the bot)
 
-Any text is sent to kiro. Images and quoted replies are forwarded too. Each message gets an "OnIt" reaction as soon as it is received; long tasks post a progress note every 90 s.
+Any text is sent to kiro. Images and quoted replies are forwarded too. Each message gets an "OnIt" reaction as soon as it is received.
+
+Each turn is shown as one interactive card that updates while kiro works:
+
+- **💭 思考** and **🔧 工具调用** collapsible panels at the top, collapsed by default. The tool panel lists each call with its status (⏳ / ✅ / ❌) and command or path.
+- The reply below them.
+- A status line at the bottom: `⏳ 运行中 · elapsed · current tool`, then `✅ 完成 · elapsed`.
+
+The card refreshes about every 2 s when something changes and every 15 s otherwise. Replies longer than about 12,000 characters continue in follow-up messages.
+
+Tip: configure the bot's custom menu with the "send text message" action (e.g. `/status`, `/cd github`) for one-tap commands on mobile.
 
 | Command | What it does |
 |---|---|
@@ -99,7 +109,7 @@ ctriterm status
 
 ## Limitations
 
-- Replies are sent when a turn ends (no token streaming).
+- The reply text appears when each message finishes, not token by token.
 - Text, rich text and images only; file attachments are not forwarded yet.
 - Quoted replies resolve one level only.
 - If you switch sessions inside the terminal kiro (`/chat new`), Feishu stays on the old one; use `/attach`.

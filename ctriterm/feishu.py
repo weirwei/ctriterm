@@ -133,6 +133,41 @@ class Feishu:
         log.info("downloaded %s -> %s (%d bytes, %s)", key, files[0].name, len(data), mime)
         return {"type": "image", "mimeType": mime, "data": base64.b64encode(data).decode()}
 
+    async def _run(self, *args: str) -> tuple[int, str, str]:
+        proc = await asyncio.create_subprocess_exec(
+            self.lark_cli, *args,
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        out, err = await proc.communicate()
+        return proc.returncode, out.decode(errors="replace"), err.decode(errors="replace")
+
+    async def send_card(self, chat_id: str, card_json: str, user_id: str = "") -> str | None:
+        """Send an interactive card; return its message_id."""
+        target = ["--chat-id", chat_id] if chat_id else (["--user-id", user_id] if user_id else [])
+        if self.dry_send or not target:
+            log.info("[dry-card %s] %s", chat_id, card_json[:2000])
+            return "om_dry"
+        code, out, err = await self._run("im", "+messages-send", "--as", "bot", *target,
+                                         "--msg-type", "interactive", "--content", card_json)
+        try:
+            return json.loads(out)["data"]["message_id"]
+        except Exception:
+            log.error("send card failed (%s): %s %s", code, out[-500:], err[-500:])
+            return None
+
+    async def update_card(self, message_id: str, card_json: str) -> bool:
+        if self.dry_send or message_id == "om_dry":
+            log.info("[dry-update %s] %s", message_id, card_json[:2000])
+            return True
+        code, out, err = await self._run("api", "PATCH", f"/open-apis/im/v1/messages/{message_id}",
+                                         "--as", "bot", "--data", json.dumps({"content": card_json}))
+        if code != 0 or '"code": 0' not in out and '"ok": true' not in out:
+            log.error("update card failed (%s): %s %s", code, out[-500:], err[-500:])
+            return False
+        return True
+
     async def send(self, chat_id: str, text: str, user_id: str = "") -> None:
         """Send to chat_id, or to user_id (open_id) when the chat isn't known yet."""
         target = ["--chat-id", chat_id] if chat_id else (["--user-id", user_id] if user_id else [])
