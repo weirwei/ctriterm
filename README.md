@@ -1,0 +1,106 @@
+# ctriterm
+
+Use one [kiro-cli](https://kiro.dev) session from both Feishu (飞书) and your terminal.
+
+Leave your Mac running and talk to kiro from your phone through a Feishu bot. When you get back to your desk, run `ktake` in iTerm2 (or any terminal) and keep working in the **same session**, with full context. Exit kiro and Feishu picks the session back up.
+
+```
+飞书私聊 ──长连接──▶ lark-cli event consume ──▶ ctriterm bridge ──ACP──▶ kiro-cli acp
+                                                    ▲                        │
+                                     ctl.sock       │                 ~/.kiro/sessions
+                                                    │                        │
+                         iTerm2: ktake ─────────────┘──▶ kiro-cli chat --resume-id <sid>
+```
+
+## Why it works
+
+`kiro-cli acp` (v3 engine) and `kiro-cli chat` store sessions in the same place (`~/.kiro/sessions/`), so a session created over ACP can be resumed with `kiro-cli chat --resume-id`, and vice versa. ctriterm makes sure only one side holds the session at a time.
+
+## Requirements
+
+- macOS, Python ≥ 3.11
+- `kiro-cli` (tested with 3.14), logged in
+- [`lark-cli`](https://github.com/larksuite/cli) configured with a Feishu app that has:
+  - bot capability, long-connection event subscription for `im.message.receive_v1`
+  - permissions to send messages, add reactions, read messages and download message resources
+- No public IP needed: the bot uses Feishu's WebSocket long connection.
+
+> Only one long-connection client per Feishu app should be running. If another bridge (e.g. kiro2chat) uses the same app, stop it first, otherwise messages are delivered to one of them at random.
+
+## Install
+
+```bash
+git clone git@github.com:weirwei/ctriterm.git
+cd ctriterm
+uv tool install -e .          # installs `ctriterm` and `ktake`
+ctriterm init --default-cwd ~ # owner open_id is read from `lark-cli auth status`
+```
+
+Run the bridge (detached):
+
+```bash
+cd ~ && nohup ctriterm serve > ~/.ctriterm/serve.out 2>&1 < /dev/null &
+```
+
+Stop it with `pkill -TERM -f 'ctriterm serve'`. The bridge runs `caffeinate -i` while alive so the Mac doesn't idle-sleep (closing the lid still sleeps).
+
+## Usage
+
+### In Feishu (private chat with the bot)
+
+Any text is sent to kiro. Images and quoted replies are forwarded too. Each message gets an "OnIt" reaction as soon as it is received; long tasks post a progress note every 90 s.
+
+| Command | What it does |
+|---|---|
+| `/help` | List commands |
+| `/status` | Current session, directory, who holds it, queue |
+| `/new [dir\|alias]` | New session in a directory (default dir if omitted) |
+| `/cd <dir\|alias>` | Switch working directory (starts a new session) |
+| `/attach <session_id>` | Attach to an existing kiro session, e.g. one started in the terminal |
+| `/default <dir\|alias>` | Set the default directory |
+| `/dirs` | List directory aliases |
+| `/dir add <alias> <path>` / `/dir rm <alias>` | Manage aliases |
+| `/stop` | Cancel the running task and clear the queue |
+| `/kick` | Close a terminal that is holding the session and take it back |
+
+Unknown `/commands` are passed through to kiro.
+
+### In the terminal
+
+```bash
+ktake          # take over the Feishu session here
+ktake --force  # cancel a running Feishu task first
+```
+
+While `ktake` runs, Feishu messages are rejected with a "in use on the computer" notice. When you quit kiro, the session goes back to Feishu automatically.
+
+### Local testing
+
+```bash
+CTRITERM_HOME=/tmp/ctri-test CTRITERM_DRY_SEND=1 CTRITERM_NO_FEISHU=1 ctriterm serve
+ctriterm inject "hello"   # (same CTRITERM_HOME) simulate a Feishu message
+ctriterm status
+```
+
+## Files
+
+| Path | Content |
+|---|---|
+| `~/.ctriterm/config.json` | `allowed_open_ids`, `default_cwd`, `dirs`, binary paths |
+| `~/.ctriterm/state.json` | chat id, current session id and cwd, holder |
+| `~/.ctriterm/bridge.log` | log |
+| `~/.ctriterm/media/` | downloaded images |
+| `~/.ctriterm/ctl.sock` | control socket used by `ktake` (mode 0600) |
+
+## Security
+
+- **Every tool call is auto-approved.** Anyone who can message the bot as an allowed user can run commands on your Mac. Only open_ids in `allowed_open_ids` are accepted, and only in private chats.
+- The bridge never uses v2-only `kiro-cli acp` flags (such as `--trust-all-tools`), because those switch to the v2 engine whose sessions can't be shared with `kiro-cli chat`.
+
+## Limitations
+
+- Replies are sent when a turn ends (no token streaming).
+- Text, rich text and images only; file attachments are not forwarded yet.
+- Quoted replies resolve one level only.
+- If you switch sessions inside the terminal kiro (`/chat new`), Feishu stays on the old one; use `/attach`.
+- No launchd service yet; start `ctriterm serve` yourself after a reboot.
