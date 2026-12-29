@@ -48,7 +48,7 @@ Stop it with `pkill -TERM -f 'ctriterm serve'`. The bridge runs `caffeinate -i` 
 
 ### In Feishu (private chat with the bot)
 
-Any text is sent to kiro. Images and quoted replies are forwarded too. Each message gets an "OnIt" reaction as soon as it is received.
+Any text is sent to kiro. Images and quoted replies are forwarded too. A forwarded chat record is held until your next message and sent along with it. Each message gets an "OnIt" reaction as soon as it is received.
 
 Each turn is shown as one interactive card that updates while kiro works:
 
@@ -110,7 +110,7 @@ ctriterm status
 ## Limitations
 
 - The reply text appears when each message finishes, not token by token.
-- Text, rich text and images only; file attachments are not forwarded yet.
+- Text, rich text, images and forwarded chat records; file attachments are not forwarded yet.
 - Quoted replies resolve one level only.
 - If you switch sessions inside the terminal kiro (`/chat new`), Feishu stays on the old one; use `/attach`.
 - No launchd service yet; start `ctriterm serve` yourself after a reboot.

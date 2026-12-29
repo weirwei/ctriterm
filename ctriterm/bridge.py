@@ -31,7 +31,14 @@ HELP = """**ctriterm 指令**
 电脑上接管：在终端执行 `ktake`"""
 
 IMG_KEY = re.compile(r"img_v\d+_[A-Za-z0-9_\-]+|img_[A-Za-z0-9_\-]{8,}")
-QUOTE_LIMIT = 2000  # characters of a quoted message passed to kiro
+QUOTE_LIMIT = 2000     # characters of a quoted message passed to kiro
+FORWARD_LIMIT = 8000   # characters of a forwarded chat record passed to kiro
+
+
+def quote_lines(body: str, limit: int) -> str:
+    if len(body) > limit:
+        body = body[:limit] + "…（已截断）"
+    return "\n".join("> " + ln for ln in body.splitlines()) or "> （空）"
 CARD_EVERY = 2   # seconds between card refreshes when something changed
 CARD_TICK = 15   # seconds between refreshes just to advance the timer
 
@@ -48,6 +55,7 @@ class Bridge:
         self.queue: asyncio.Queue[tuple[str, list[dict]]] = asyncio.Queue()
         self.seen: collections.deque[str] = collections.deque(maxlen=500)
         self.view: TurnView | None = None
+        self.pending_forwards: list[tuple[str, str]] = []  # (message_id, quoted block)
         self._dirty = False
         self._bg: set[asyncio.Task] = set()
 
@@ -182,8 +190,11 @@ class Bridge:
             self.state.chat_id = ev["chat_id"]
             self.state.save()
         mtype = ev.get("message_type")
+        if mtype == "merge_forward":
+            await self.stash_forward(mid, (ev.get("content") or "").strip())
+            return
         if mtype not in ("text", "post", "image"):
-            await self.reply("暂时只支持文字和图片消息。")
+            await self.reply("暂时只支持文字、图片和聊天记录。")
             return
         text = (ev.get("content") or "").strip()
         refs = [(mid, k) for k in IMG_KEY.findall(text)]
@@ -195,12 +206,31 @@ class Bridge:
             if quote:
                 refs = [(quoted_id, k) for k in IMG_KEY.findall(quote)] + refs
                 text = f"{quote}\n\n{text}"
+        if self.pending_forwards and not text.startswith("/"):
+            # Forwarded chat records sent just before this message go along with it.
+            for fmid, block in self.pending_forwards:
+                refs = [(fmid, k) for k in IMG_KEY.findall(block)] + refs
+            text = "\n\n".join(b for _, b in self.pending_forwards) + "\n\n" + text
+            self.pending_forwards.clear()
         images: list[dict] = []
         if refs:
             text, images, failed = await self.fetch_images(text, refs)
             if failed:
                 await self.reply(f"⚠️ {len(failed)} 张图片下载失败，kiro 看不到它们：{', '.join(failed)}")
         await self.handle_text(text, images)
+
+    async def stash_forward(self, mid: str, content: str) -> None:
+        """Hold a forwarded chat record until the next message, which carries the question."""
+        if "forwarded_messages" not in content:
+            msg = await self.feishu.get_message(mid)
+            content = (msg or {}).get("content", "").strip() or content
+        if not content:
+            await self.reply("⚠️ 聊天记录内容获取失败。")
+            return
+        n_msgs = len(re.findall(r"^\[\d{4}-\d\d-\d\dT", content, flags=re.M))
+        n_imgs = len(set(IMG_KEY.findall(content)))
+        self.pending_forwards.append((mid, "> 转发的聊天记录：\n" + quote_lines(content, FORWARD_LIMIT)))
+        await self.reply(f"📎 已收到聊天记录（{n_msgs} 条消息，{n_imgs} 张图片）。请接着发你的问题，会和记录一起交给 kiro。")
 
     async def quote_block(self, quoted_id: str) -> str:
         """Render the quoted message as a '> ' block; empty string if it can't be fetched."""
@@ -209,10 +239,11 @@ class Bridge:
             return "> 引用了一条消息（内容获取失败）"
         sender = msg.get("sender", {})
         who = "kiro 的回复" if sender.get("sender_type") == "app" else f"{sender.get('name') or '用户'}的消息"
-        body = (msg.get("content") or "").strip()
-        if len(body) > QUOTE_LIMIT:
-            body = body[:QUOTE_LIMIT] + "…（已截断）"
-        lines = "\n".join("> " + ln for ln in body.splitlines()) or "> （空）"
+        if msg.get("msg_type") == "merge_forward":
+            who, limit = "聊天记录", FORWARD_LIMIT
+        else:
+            limit = QUOTE_LIMIT
+        lines = quote_lines((msg.get("content") or "").strip(), limit)
         return f"> 引用 {who}（{msg.get('create_time', '')}）：\n{lines}"
 
     async def fetch_images(self, text: str, refs: list[tuple[str, str]]) -> tuple[str, list[dict], list[str]]:
@@ -226,7 +257,8 @@ class Bridge:
             else:
                 failed.append(key)
                 label = "[图片下载失败]"
-            text = re.sub(r"!\[[^\]]*\]\(" + re.escape(key) + r"\)", label, text)
+            k = re.escape(key)
+            text = re.sub(r"!\[[^\]]*\]\(" + k + r"\)|\[Image:\s*" + k + r"\s*\]", label, text)
             text = text.replace(key, label)
         if not text.strip():
             text = "（见图片）"
@@ -255,7 +287,8 @@ class Bridge:
                 f"- 占用方：{holder}\n- 任务：{'运行中' if self.turn_active else '空闲'}，排队 {self.queue.qsize()} 条\n"
                 f"- 默认目录：`{expand(self.cfg.default_cwd)}`")
         elif cmd == "/stop":
-            dropped = 0
+            dropped = len(self.pending_forwards)
+            self.pending_forwards.clear()
             while not self.queue.empty():
                 self.queue.get_nowait()
                 dropped += 1
