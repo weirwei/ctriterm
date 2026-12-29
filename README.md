@@ -54,7 +54,7 @@ Each turn is shown as one interactive card that updates while kiro works:
 
 - **💭 思考** and **🔧 工具调用** collapsible panels at the top, collapsed by default. The tool panel lists each call with its status (⏳ / ✅ / ❌) and command or path.
 - The reply below them.
-- A status line at the bottom: `⏳ 运行中 · elapsed · current tool`, then `✅ 完成 · elapsed`.
+- A status line at the bottom: `⏳ 运行中 · elapsed · current tool`, then `✅ 完成 · elapsed`, followed by the session's short ID (for `ktake <short ID>`).
 
 The card refreshes about every 2 s when something changes and every 15 s otherwise. Replies longer than about 12,000 characters continue in follow-up messages.
 
@@ -66,7 +66,7 @@ Tip: configure the bot's custom menu with the "send text message" action (e.g. `
 | `/status` | Current session, directory, who holds it, queue |
 | `/new [dir\|alias]` | New session in a directory (default dir if omitted) |
 | `/cd <dir\|alias>` | Switch working directory (starts a new session) |
-| `/attach <session_id>` | Attach to an existing kiro session, e.g. one started in the terminal |
+| `/attach <id\|short id>` | Attach to an existing kiro session, e.g. one started in the terminal |
 | `/default <dir\|alias>` | Set the default directory |
 | `/dirs` | List directory aliases |
 | `/dir add <alias> <path>` / `/dir rm <alias>` | Manage aliases |
@@ -78,11 +78,15 @@ Unknown `/commands` are passed through to kiro.
 ### In the terminal
 
 ```bash
-ktake          # take over the Feishu session here
-ktake --force  # cancel a running Feishu task first
+ktake            # take over Feishu's current session
+ktake d88e9637   # resume any session by its short ID (shown at the bottom of every reply card)
+ktake --force    # cancel a running Feishu task first
 ```
 
-While `ktake` runs, Feishu messages are rejected with a "in use on the computer" notice. When you quit kiro, the session goes back to Feishu automatically.
+`ktake` works from any directory: kiro is always started in the session's own working directory.
+
+- Taking over Feishu's current session locks it: Feishu messages get an "in use on the computer" notice until you quit kiro, then the session goes back to Feishu.
+- Resuming a different (historical) session leaves Feishu alone; both sessions run side by side. Use `/attach <short ID>` in Feishu to continue that session there later.
 
 ### Local testing
 

@@ -90,3 +90,17 @@ def find_session_cwd(session_id: str) -> str | None:
         if data.get("cwd"):
             return data["cwd"]
     return None
+
+
+def short_id(session_id: str) -> str:
+    """sess_d88e9637-8b57-... -> d88e9637"""
+    return session_id.removeprefix("sess_")[:8]
+
+
+def resolve_session(prefix: str) -> list[str]:
+    """Full session ids under ~/.kiro/sessions matching a full id or a short prefix."""
+    prefix = prefix.strip().removeprefix("sess_")
+    if len(prefix) < 4 or not all(c in "0123456789abcdef-" for c in prefix.lower()):
+        return []
+    found = {d.name for d in (Path.home() / ".kiro" / "sessions").glob(f"*/sess_{prefix.lower()}*") if d.is_dir()}
+    return sorted(found)

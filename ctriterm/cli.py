@@ -11,7 +11,7 @@ import socket
 import subprocess
 import sys
 
-from .config import HOME, LOG_PATH, SOCK_PATH, Config, State, expand
+from .config import HOME, LOG_PATH, SOCK_PATH, Config, State, expand, find_session_cwd, resolve_session, short_id
 
 
 def control(req: dict, timeout: float = 120) -> dict | None:
@@ -89,30 +89,55 @@ def cmd_inject(args) -> int:
 
 
 def ktake(argv: list[str] | None = None) -> int:
-    p = argparse.ArgumentParser(prog="ktake", description="在终端接管 ctriterm 的飞书会话")
+    p = argparse.ArgumentParser(prog="ktake", description="在终端接管 ctriterm 的会话（任意目录下执行都可以）")
+    p.add_argument("session", nargs="?", help="会话 ID 或短 ID（卡片底部的 8 位）；省略则接管飞书当前会话")
     p.add_argument("--force", action="store_true", help="飞书任务正在运行时，中断它再接管")
     args = p.parse_args(argv)
     cfg = Config.load()
     pid = os.getpid()
 
-    resp = control({"cmd": "acquire", "pid": pid, "force": args.force})
-    bridged = resp is not None
+    target = ""
+    if args.session:
+        matches = resolve_session(args.session)
+        if not matches:
+            print(f"找不到会话 {args.session}", file=sys.stderr)
+            return 1
+        if len(matches) > 1:
+            print("匹配到多个会话，请多输几位：\n  " + "\n  ".join(matches[:10]), file=sys.stderr)
+            return 1
+        target = matches[0]
+
+    status = control({"cmd": "status"}, timeout=5)
+    current = (status or {}).get("state", {}).get("session_id") or State.load().session_id
+    if target and target != current:
+        # A historical session: resume it directly; Feishu keeps its current session untouched.
+        return run_kiro(cfg, target, find_session_cwd(target), bridged_pid=None)
+
+    resp = control({"cmd": "acquire", "pid": pid, "force": args.force}) if status is not None else None
     if resp is None:
         st = State.load()
         if not st.session_id:
             print("bridge 未运行，也没有记录的会话。", file=sys.stderr)
             return 1
         print("⚠️ bridge 未运行，直接恢复上次的会话。", file=sys.stderr)
-        sid, cwd = st.session_id, st.cwd
-    elif not resp.get("ok"):
+        return run_kiro(cfg, st.session_id, st.cwd or find_session_cwd(st.session_id), bridged_pid=None)
+    if not resp.get("ok"):
         hint = "（可用 ktake --force 中断后接管）" if resp.get("busy") else ""
         print(f"接管失败：{resp.get('error')}{hint}", file=sys.stderr)
         return 1
-    else:
-        sid, cwd = resp["session_id"], resp["cwd"]
+    return run_kiro(cfg, resp["session_id"], resp["cwd"] or find_session_cwd(resp["session_id"]), bridged_pid=pid)
 
-    print(f"接管会话 {sid}  目录 {cwd}", file=sys.stderr)
-    child = subprocess.Popen([cfg.kiro_cli, "chat", "--resume-id", sid], cwd=cwd or None)
+
+def run_kiro(cfg: Config, sid: str, cwd: str | None, bridged_pid: int | None) -> int:
+    """Run `kiro-cli chat --resume-id` in the session's own directory, whatever the caller's cwd."""
+    if not cwd or not os.path.isdir(cwd):
+        print(f"会话 {sid} 的工作目录不存在：{cwd}", file=sys.stderr)
+        if bridged_pid:
+            control({"cmd": "release", "pid": bridged_pid}, timeout=10)
+        return 1
+    kind = "接管飞书当前会话" if bridged_pid else "恢复会话"
+    print(f"{kind} {short_id(sid)}（{sid}）  目录 {cwd}", file=sys.stderr)
+    child = subprocess.Popen([cfg.kiro_cli, "chat", "--resume-id", sid], cwd=cwd)
 
     # Ctrl+C belongs to kiro in the foreground; SIGTERM (from /kick) is forwarded.
     signal.signal(signal.SIGINT, signal.SIG_IGN)
@@ -120,9 +145,10 @@ def ktake(argv: list[str] | None = None) -> int:
     try:
         code = child.wait()
     finally:
-        if bridged:
-            control({"cmd": "release", "pid": pid}, timeout=10)
-    print("已交还给飞书。" if bridged else "", file=sys.stderr)
+        if bridged_pid:
+            control({"cmd": "release", "pid": bridged_pid}, timeout=10)
+    if bridged_pid:
+        print("已交还给飞书。", file=sys.stderr)
     return code
 
 

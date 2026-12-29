@@ -28,6 +28,7 @@ class TurnView:
     last_msg_id: str = ""
     done: bool = False
     footer: str = ""
+    session_id: str = ""
 
     # --- ACP updates --------------------------------------------------
     def apply(self, update: dict) -> bool:
@@ -106,6 +107,9 @@ class TurnView:
             running = [t for t in self.tools.values() if t.status in ("pending", "in_progress")]
             doing = f" · {running[-1].title}" if running else ""
             status = f"⏳ 运行中 · {self.elapsed()}{doing}"
+        if self.session_id:
+            sid = self.session_id.removeprefix("sess_")[:8]
+            status += f" · 会话 `{sid}`"
         elements.append(md(status, size="notation", color="grey"))
         summary = (self.body_text[:60] or status).replace("\n", " ")
         card = {

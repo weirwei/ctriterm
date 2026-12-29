@@ -12,7 +12,7 @@ import time
 
 from .acp import AcpClient, AcpError
 from .card import TurnView, card_json
-from .config import SOCK_PATH, Config, State, expand, find_session_cwd, pid_alive
+from .config import SOCK_PATH, Config, State, expand, find_session_cwd, pid_alive, resolve_session, short_id
 from .feishu import Feishu
 
 log = logging.getLogger("ctriterm.bridge")
@@ -24,11 +24,11 @@ HELP = """**ctriterm 指令**
 - `/cd <目录或别名>`：切换工作目录（会新开会话）
 - `/dirs`：列出常用目录别名
 - `/dir add <别名> <路径>`、`/dir rm <别名>`：增删别名
-- `/attach <session_id>`：接上一个已有会话（如电脑上开的）
+- `/attach <会话ID或短ID>`：接上一个已有会话（短 ID 见每张卡片底部）
 - `/default <目录>`：设置默认目录
 - `/stop`：中断正在跑的任务并清空排队
 - `/kick`：把电脑上 ktake 打开的会话关掉，收回到飞书
-电脑上接管：在终端执行 `ktake`"""
+电脑上接管：在终端执行 `ktake`（当前会话）或 `ktake <短ID>`（任意历史会话）"""
 
 IMG_KEY = re.compile(r"img_v\d+_[A-Za-z0-9_\-]+|img_[A-Za-z0-9_\-]{8,}")
 QUOTE_LIMIT = 2000     # characters of a quoted message passed to kiro
@@ -127,7 +127,7 @@ class Bridge:
                 await self.reply("💻 会话正在电脑上使用中，这条没有发送。退出终端里的 kiro 后再发，或发 `/kick` 收回。")
                 return
             await self.ensure_session()
-            view = self.view = TurnView()
+            view = self.view = TurnView(session_id=self.state.session_id)
             self._dirty = False
             self.turn_active = True
             card_id = await self.feishu.send_card(self.state.chat_id, card_json(view.render()[0]), self.owner)
@@ -351,11 +351,17 @@ class Bridge:
         async with self.turn_lock:
             if cmd == "/attach":
                 if not arg:
-                    await self.reply("用法：`/attach <session_id>`")
+                    await self.reply("用法：`/attach <会话ID或短ID>`")
                     return
+                matches = resolve_session(arg)
+                if len(matches) != 1:
+                    await self.reply(f"找不到会话 `{arg}`" if not matches else
+                                     "匹配到多个会话，请多输几位：\n" + "\n".join(f"- `{m}`" for m in matches[:10]))
+                    return
+                arg = matches[0]
                 cwd = find_session_cwd(arg)
                 if not cwd:
-                    await self.reply(f"找不到会话 `{arg}`")
+                    await self.reply(f"会话 `{arg}` 没有记录工作目录")
                     return
                 await self.release_acp()
                 self.state.session_id, self.state.cwd = arg, cwd
@@ -368,7 +374,7 @@ class Bridge:
                 self.state.session_id, self.state.cwd = "", path
             self.state.save()
             await self.ensure_session()
-        await self.reply(f"✅ 会话 `{self.state.session_id}`\n目录 `{self.state.cwd}`")
+        await self.reply(f"✅ 会话 `{short_id(self.state.session_id)}`（{self.state.session_id}）\n目录 `{self.state.cwd}`")
 
     # ---------------------------------------------------- control socket
     async def on_control(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
