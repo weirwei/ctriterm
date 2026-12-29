@@ -46,6 +46,7 @@ class State:
     cwd: str = ""                # working directory the session was created in
     holder: str = "feishu"       # "feishu" | "terminal"
     terminal_pid: int = 0
+    acquired_at: float = 0.0     # epoch seconds when the terminal took the session
 
     @classmethod
     def load(cls) -> "State":
@@ -104,3 +105,30 @@ def resolve_session(prefix: str) -> list[str]:
         return []
     found = {d.name for d in (Path.home() / ".kiro" / "sessions").glob(f"*/sess_{prefix.lower()}*") if d.is_dir()}
     return sorted(found)
+
+
+def forks_since(session_id: str, since: float) -> list[str]:
+    """Sessions forked (e.g. by rewind) from session_id, directly or through other forks,
+    created at or after `since` (epoch seconds). Newest first."""
+    from datetime import datetime
+    metas = []
+    for meta in (Path.home() / ".kiro" / "sessions").glob(f"*/{session_id}/session.json"):
+        for other in meta.parent.parent.glob("sess_*/session.json"):  # forks live in the same workspace dir
+            try:
+                metas.append(json.loads(other.read_text()))
+            except Exception:
+                continue
+    chain, found, changed = {session_id}, [], True
+    while changed:
+        changed = False
+        for m in metas:
+            if m.get("parentSessionId") in chain and m.get("id") not in chain:
+                chain.add(m["id"])
+                changed = True
+                try:
+                    created = datetime.fromisoformat(m.get("createdAt", "").replace("Z", "+00:00")).timestamp()
+                except ValueError:
+                    created = 0
+                if created >= since - 5:
+                    found.append((created, m["id"]))
+    return [sid for _, sid in sorted(found, reverse=True)]

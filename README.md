@@ -71,7 +71,7 @@ Tip: configure the bot's custom menu with the "send text message" action (e.g. `
 | `/dirs` | List directory aliases |
 | `/dir add <alias> <path>` / `/dir rm <alias>` | Manage aliases |
 | `/stop` | Cancel the running task and clear the queue |
-| `/kick` | Close a terminal that is holding the session and take it back |
+| `/kick` | Take the session back from the terminal. If the terminal has rewound onto a forked session since `ktake`, it is left running; otherwise its kiro is closed |
 
 Unknown `/commands` are passed through to kiro.
 

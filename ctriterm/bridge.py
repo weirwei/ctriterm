@@ -12,7 +12,8 @@ import time
 
 from .acp import AcpClient, AcpError
 from .card import TurnView, card_json
-from .config import SOCK_PATH, Config, State, expand, find_session_cwd, pid_alive, resolve_session, short_id
+from .config import (SOCK_PATH, Config, State, expand, find_session_cwd, forks_since, pid_alive,
+                     resolve_session, short_id)
 from .feishu import Feishu
 
 log = logging.getLogger("ctriterm.bridge")
@@ -298,6 +299,14 @@ class Bridge:
         elif cmd == "/kick":
             if not self.terminal_holds():
                 await self.reply("电脑上没有占用会话。")
+            elif self.state.acquired_at and (forks := forks_since(self.state.session_id, self.state.acquired_at)):
+                # The terminal rewound onto a forked session, so it no longer uses Feishu's
+                # session: release the lock and leave the terminal running.
+                self.state.holder, self.state.terminal_pid, self.state.acquired_at = "feishu", 0, 0.0
+                self.state.save()
+                log.info("kick: terminal moved to fork %s; released without killing", forks[0])
+                await self.reply(f"🔀 终端已 rewind 到新会话 `{short_id(forks[0])}`，不再占用飞书的会话 "
+                                 f"`{short_id(self.state.session_id)}`。已收回，终端不受影响。")
             else:
                 os.kill(self.state.terminal_pid, signal.SIGTERM)
                 await self.reply("已通知电脑上的 ktake 退出，稍后即可在飞书继续。")
@@ -406,6 +415,7 @@ class Bridge:
                     await self.ensure_session()
                 await self.release_acp()
                 self.state.holder, self.state.terminal_pid = "terminal", pid
+                self.state.acquired_at = time.time()
                 self.state.save()
             if self.state.chat_id:
                 await self.reply("💻 会话已在电脑上接管，飞书消息暂停转发。")
