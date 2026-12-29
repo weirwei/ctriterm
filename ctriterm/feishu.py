@@ -73,34 +73,21 @@ class Feishu:
             log.info("[dry-react %s] %s", message_id, emoji)
             return
         for e in (emoji, "OK"):
-            proc = await asyncio.create_subprocess_exec(
-                self.lark_cli, "im", "reactions", "create", "--as", "bot",
-                "--message-id", message_id,
-                "--data", json.dumps({"reaction_type": {"emoji_type": e}}),
-                stdin=asyncio.subprocess.DEVNULL,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-            out, err = await proc.communicate()
-            if proc.returncode == 0:
+            code, out, err = await self._run("im", "reactions", "create", "--as", "bot", "--message-id", message_id,
+                                             "--data", json.dumps({"reaction_type": {"emoji_type": e}}))
+            if code == 0:
                 return
-            log.warning("react %s failed (%s): %s %s", e, proc.returncode, out.decode()[-300:], err.decode()[-300:])
+            log.warning("react %s failed (%s): %s %s", e, code, out[-300:], err[-300:])
 
     async def get_message(self, message_id: str) -> dict | None:
         """Fetch one message (content pre-rendered as text) via +messages-mget."""
-        proc = await asyncio.create_subprocess_exec(
-            self.lark_cli, "im", "+messages-mget", "--as", "bot", "--message-ids", message_id,
-            "--no-reactions", "--format", "json",
-            stdin=asyncio.subprocess.DEVNULL,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-        out, err = await proc.communicate()
+        code, out, err = await self._run("im", "+messages-mget", "--as", "bot", "--message-ids", message_id,
+                                         "--no-reactions", "--format", "json")
         try:
             msgs = json.loads(out)["data"]["messages"]
             return msgs[0] if msgs else None
         except Exception:
-            log.warning("get_message %s failed (%s): %s %s", message_id, proc.returncode, out.decode()[-300:], err.decode()[-300:])
+            log.warning("get_message %s failed (%s): %s %s", message_id, code, out[-300:], err[-300:])
             return None
 
     async def download_image(self, message_id: str, key: str) -> dict | None:
@@ -109,21 +96,15 @@ class Feishu:
         media = HOME / "media"
         media.mkdir(parents=True, exist_ok=True)
         name = f"{message_id}_{key}"[:120]
-        proc = await asyncio.create_subprocess_exec(
-            self.lark_cli, "im", "+messages-resources-download", "--as", "bot",
-            "--message-id", message_id, "--file-key", key, "--type", "image", "--output", name,
-            cwd=str(media),  # --output must be relative
-            stdin=asyncio.subprocess.DEVNULL,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-        out, err = await proc.communicate()
-        if proc.returncode != 0:
-            log.warning("download %s failed (%s): %s %s", key, proc.returncode, out.decode()[-400:], err.decode()[-400:])
+        code, out, err = await self._run("im", "+messages-resources-download", "--as", "bot",
+                                         "--message-id", message_id, "--file-key", key, "--type", "image",
+                                         "--output", name, cwd=str(media))  # --output must be relative
+        if code != 0:
+            log.warning("download %s failed (%s): %s %s", key, code, out[-400:], err[-400:])
             return None
         files = sorted(media.glob(name + "*"), key=lambda p: p.stat().st_mtime, reverse=True)
         if not files:
-            log.warning("download %s: no file written; stdout=%s", key, out.decode()[-400:])
+            log.warning("download %s: no file written; stdout=%s", key, out[-400:])
             return None
         data = files[0].read_bytes()
         mime = sniff_mime(data)
@@ -133,14 +114,20 @@ class Feishu:
         log.info("downloaded %s -> %s (%d bytes, %s)", key, files[0].name, len(data), mime)
         return {"type": "image", "mimeType": mime, "data": base64.b64encode(data).decode()}
 
-    async def _run(self, *args: str) -> tuple[int, str, str]:
-        proc = await asyncio.create_subprocess_exec(
-            self.lark_cli, *args,
-            stdin=asyncio.subprocess.DEVNULL,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-        out, err = await proc.communicate()
+    async def _run(self, *args: str, cwd: str | None = None) -> tuple[int, str, str]:
+        """Run lark-cli; retry network failures (exit code 4, e.g. a DNS blip) up to 3 times."""
+        for attempt in range(4):
+            proc = await asyncio.create_subprocess_exec(
+                self.lark_cli, *args, cwd=cwd,
+                stdin=asyncio.subprocess.DEVNULL,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            out, err = await proc.communicate()
+            if proc.returncode != 4 or attempt == 3:
+                break
+            log.warning("lark-cli network error, retrying (%d)", attempt + 1)
+            await asyncio.sleep(2 * (attempt + 1))
         return proc.returncode, out.decode(errors="replace"), err.decode(errors="replace")
 
     async def send_card(self, chat_id: str, card_json: str, user_id: str = "") -> str | None:
@@ -168,6 +155,17 @@ class Feishu:
             return False
         return True
 
+    async def send_text(self, chat_id: str, text: str, user_id: str = "") -> None:
+        """Plain-text message (easy to long-press and copy on mobile)."""
+        target = ["--chat-id", chat_id] if chat_id else (["--user-id", user_id] if user_id else [])
+        for chunk in split_text(text.strip(), MAX_CHUNK):
+            if self.dry_send or not target:
+                log.info("[dry-text %s] %s", chat_id, chunk)
+                continue
+            code, out, err = await self._run("im", "+messages-send", "--as", "bot", *target, "--text", chunk)
+            if code != 0:
+                log.error("send text failed (%s): %s %s", code, out[-500:], err[-500:])
+
     async def send(self, chat_id: str, text: str, user_id: str = "") -> None:
         """Send to chat_id, or to user_id (open_id) when the chat isn't known yet."""
         target = ["--chat-id", chat_id] if chat_id else (["--user-id", user_id] if user_id else [])
@@ -177,16 +175,9 @@ class Feishu:
                 log.info("[dry-send %s] %s", chat_id, chunk)
                 print(f"[send -> {chat_id}]\n{chunk}\n", flush=True)
                 continue
-            proc = await asyncio.create_subprocess_exec(
-                self.lark_cli, "im", "+messages-send", "--as", "bot",
-                *target, "--markdown", chunk,
-                stdin=asyncio.subprocess.DEVNULL,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-            out, err = await proc.communicate()
-            if proc.returncode != 0:
-                log.error("send failed (%s): %s %s", proc.returncode, out.decode()[-500:], err.decode()[-500:])
+            code, out, err = await self._run("im", "+messages-send", "--as", "bot", *target, "--markdown", chunk)
+            if code != 0:
+                log.error("send failed (%s): %s %s", code, out[-500:], err[-500:])
 
 
 async def stop_group(proc: asyncio.subprocess.Process) -> int | None:

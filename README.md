@@ -70,10 +70,24 @@ Tip: configure the bot's custom menu with the "send text message" action (e.g. `
 | `/default <dir\|alias>` | Set the default directory |
 | `/dirs` | List directory aliases |
 | `/dir add <alias> <path>` / `/dir rm <alias>` | Manage aliases |
+| `/日报 [notes]` | Draft today's daily report (see below); with notes, revise today's draft |
 | `/stop` | Cancel the running task and clear the queue |
 | `/kick` | Take the session back from the terminal. If the terminal has rewound onto a forked session since `ktake`, it is left running; otherwise its kiro is closed |
 
 Unknown `/commands` are passed through to kiro.
+
+### Daily report (`/日报`)
+
+`/日报` drafts today's report in a separate kiro session (your chat session is untouched), shown as a live card. The draft then arrives as a plain-text message to long-press and copy into Feishu 汇报 (汇报 has no submit API, so ctriterm only writes the draft).
+
+Material, all gathered locally:
+
+- your last report card in `report_chat_id` (read as you; it sets the format and the item list)
+- kiro sessions touched today: title, directory, your prompts, last conclusion (report sessions excluded)
+- today's git commits by the repo's `user.email`, in the repos of those sessions and under `report_git_roots`
+- messages you sent in Feishu today (needs the `search:message` user scope; skipped with a notice otherwise; `report_exclude_chats` are never included)
+
+`/日报 <notes>` revises today's draft in the same session, e.g. `/日报 项目协作那条改成已发布`. Config keys: `report_chat_id`, `report_title` (e.g. `张三的日报`), `report_git_roots`, `report_exclude_chats`.
 
 ### In the terminal
 

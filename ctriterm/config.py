@@ -21,6 +21,10 @@ class Config:
     lark_cli: str = "lark-cli"
     caffeinate: bool = True
     dirs: dict[str, str] = field(default_factory=dict)  # alias -> path
+    report_chat_id: str = ""                 # group where daily reports are posted (read for the last report)
+    report_title: str = ""                   # card title of your reports, e.g. "张三的日报"
+    report_git_roots: list[str] = field(default_factory=list)  # dirs scanned for git repos
+    report_exclude_chats: list[str] = field(default_factory=list)  # chats never sent to kiro
 
     def resolve_dir(self, arg: str) -> str:
         """Alias or path -> absolute path; empty arg means default_cwd."""
@@ -47,6 +51,9 @@ class State:
     holder: str = "feishu"       # "feishu" | "terminal"
     terminal_pid: int = 0
     acquired_at: float = 0.0     # epoch seconds when the terminal took the session
+    report_session_id: str = ""  # today's report-drafting session
+    report_date: str = ""
+    report_sessions: list[str] = field(default_factory=list)  # excluded from report material
 
     @classmethod
     def load(cls) -> "State":

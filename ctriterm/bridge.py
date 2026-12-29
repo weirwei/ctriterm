@@ -12,9 +12,10 @@ import time
 
 from .acp import AcpClient, AcpError
 from .card import TurnView, card_json
-from .config import (SOCK_PATH, Config, State, expand, find_session_cwd, forks_since, pid_alive,
+from .config import (HOME, SOCK_PATH, Config, State, expand, find_session_cwd, forks_since, pid_alive,
                      resolve_session, short_id)
 from .feishu import Feishu
+from .report import collect as collect_report
 
 log = logging.getLogger("ctriterm.bridge")
 
@@ -27,6 +28,7 @@ HELP = """**ctriterm 指令**
 - `/dir add <别名> <路径>`、`/dir rm <别名>`：增删别名
 - `/attach <会话ID或短ID>`：接上一个已有会话（短 ID 见每张卡片底部）
 - `/default <目录>`：设置默认目录
+- `/日报 [修改意见]`：生成今天的日报草稿；今天已有草稿时，带意见就是修改
 - `/stop`：中断正在跑的任务并清空排队
 - `/kick`：把电脑上 ktake 打开的会话关掉，收回到飞书
 电脑上接管：在终端执行 `ktake`（当前会话）或 `ktake <短ID>`（任意历史会话）"""
@@ -42,6 +44,7 @@ def quote_lines(body: str, limit: int) -> str:
     return "\n".join("> " + ln for ln in body.splitlines()) or "> （空）"
 CARD_EVERY = 2   # seconds between card refreshes when something changed
 CARD_TICK = 15   # seconds between refreshes just to advance the timer
+REPORT_DIR = HOME / "report"  # cwd of the report-drafting sessions
 
 
 class Bridge:
@@ -57,7 +60,7 @@ class Bridge:
         self.seen: collections.deque[str] = collections.deque(maxlen=500)
         self.view: TurnView | None = None
         self.pending_forwards: list[tuple[str, str]] = []  # (message_id, quoted block)
-        self._dirty = False
+        self.report_lock = asyncio.Lock()
         self._bg: set[asyncio.Task] = set()
 
     # ------------------------------------------------------------------ util
@@ -108,8 +111,8 @@ class Bridge:
 
     # --------------------------------------------------------- acp updates
     def on_update(self, update: dict) -> None:
-        if self.view and self.view.apply(update):
-            self._dirty = True
+        if self.view:
+            self.view.apply(update)
 
     # -------------------------------------------------------------- turns
     async def worker(self) -> None:
@@ -129,33 +132,48 @@ class Bridge:
                 return
             await self.ensure_session()
             view = self.view = TurnView(session_id=self.state.session_id)
-            self._dirty = False
             self.turn_active = True
-            card_id = await self.feishu.send_card(self.state.chat_id, card_json(view.render()[0]), self.owner)
-            done = asyncio.Event()
-            updater = asyncio.create_task(self._card_updater(card_id, view, done)) if card_id else None
             try:
-                stop = await self.acp.prompt(self.state.session_id, text, images)
-                if stop and stop != "end_turn":
-                    view.footer = f"⚠️ 已结束（{stop}）· {view.elapsed()}"
-            except AcpError as e:
-                await self.release_acp()
-                view.footer = f"❌ kiro 出错 · {view.elapsed()}"
-                view.body.append(f"\n\n❌ kiro 出错：{e}")
+                ok, _ = await self.card_turn(self.acp, self.state.session_id, text, images, view)
             finally:
                 self.turn_active = False
-                view.done = True
                 self.view = None
-                done.set()
-                if updater:
-                    await updater
-            card, overflow = view.render()
-            if not card_id or not await self.feishu.update_card(card_id, card_json(card)):
-                # No card (send or update failed): fall back to a plain message.
-                await self.reply(view.body_text or "（空回复）")
-                return
-            for chunk in overflow:
-                await self.reply(chunk)
+            if not ok:
+                await self.release_acp()
+
+    async def card_turn(self, client: AcpClient, sid: str, text: str, images: list[dict] | None,
+                        view: TurnView, final_body: str | None = None) -> tuple[bool, str]:
+        """Run one prompt on `client`, shown as a live card. Returns (ok, reply text).
+        `final_body`, if given, replaces the reply text in the finished card."""
+        card_id = await self.feishu.send_card(self.state.chat_id, card_json(view.render()[0]), self.owner)
+        done = asyncio.Event()
+        updater = asyncio.create_task(self._card_updater(card_id, view, done)) if card_id else None
+        ok = True
+        try:
+            stop = await client.prompt(sid, text, images)
+            if stop and stop != "end_turn":
+                view.footer = f"⚠️ 已结束（{stop}）· {view.elapsed()}"
+        except AcpError as e:
+            ok = False
+            view.footer = f"❌ kiro 出错 · {view.elapsed()}"
+            view.body.append(f"\n\n❌ kiro 出错：{e}")
+        finally:
+            view.done = True
+            done.set()
+            if updater:
+                await updater
+        reply_text = view.body_text
+        if ok and final_body is not None:
+            view.body = [final_body]
+        card, overflow = view.render()
+        if not card_id or not await self.feishu.update_card(card_id, card_json(card)):
+            # No card (send or update failed): fall back to a plain message.
+            if final_body is None:
+                await self.reply(reply_text or "（空回复）")
+            return ok, reply_text
+        for chunk in overflow:
+            await self.reply(chunk)
+        return ok, reply_text
 
     async def _card_updater(self, card_id: str, view: TurnView, done: asyncio.Event) -> None:
         """Refresh the running card: on changes every CARD_EVERY s, and the timer every CARD_TICK s."""
@@ -166,10 +184,52 @@ class Bridge:
                 return
             except asyncio.TimeoutError:
                 pass
-            if self._dirty or time.monotonic() - last >= CARD_TICK:
-                self._dirty = False
+            if view.dirty or time.monotonic() - last >= CARD_TICK:
+                view.dirty = False
                 last = time.monotonic()
                 await self.feishu.update_card(card_id, card_json(view.render()[0]))
+
+    # ------------------------------------------------------------- report
+    async def report(self, arg: str) -> None:
+        """/日报 drafts today's report in a separate kiro session; `/日报 <意见>` revises today's draft."""
+        if self.report_lock.locked():
+            await self.reply("日报正在生成，稍等。")
+            return
+        async with self.report_lock:
+            today = time.strftime("%Y-%m-%d")
+            revise = bool(arg) and self.state.report_date == today and bool(self.state.report_session_id)
+            view = TurnView()
+            client = AcpClient(self.cfg.kiro_cli, on_update=view.apply)
+            try:
+                await client.start()
+                if revise:
+                    sid = self.state.report_session_id
+                    await client.load_session(sid, str(REPORT_DIR))
+                    prompt = f"按下面的意见修改日报，输出修改后的完整日报正文（规则同前）：\n{arg}"
+                else:
+                    await self.reply("📝 正在收集今天的素材（kiro 会话、git 提交、飞书消息）…")
+                    exclude = set(self.state.report_sessions)
+                    prompt, notes = await collect_report(self.cfg, self.owner, exclude)
+                    if arg:
+                        prompt += f"\n\n## 额外要求\n{arg}"
+                    if notes:
+                        await self.reply("⚠️ " + "；".join(notes))
+                    REPORT_DIR.mkdir(parents=True, exist_ok=True)
+                    sid = await client.new_session(str(REPORT_DIR))
+                    self.state.report_session_id, self.state.report_date = sid, today
+                    self.state.report_sessions = (self.state.report_sessions + [sid])[-50:]
+                    self.state.save()
+                view.session_id = sid
+                hint = ("📝 日报草稿见下一条消息（纯文本，长按复制）。\n"
+                        "要修改就发 `/日报 <修改意见>`，例如 `/日报 项目协作那条改成已发布`。")
+                ok, draft = await self.card_turn(client, sid, prompt, None, view, final_body=hint)
+                if ok and draft:
+                    await self.feishu.send_text(self.state.chat_id, draft, self.owner)
+            except Exception as e:
+                log.exception("report failed")
+                await self.reply(f"❌ 日报生成失败：{e}")
+            finally:
+                await client.stop()
 
     # ------------------------------------------------------------ messages
     async def on_feishu_event(self, ev: dict) -> None:
@@ -310,6 +370,10 @@ class Bridge:
             else:
                 os.kill(self.state.terminal_pid, signal.SIGTERM)
                 await self.reply("已通知电脑上的 ktake 退出，稍后即可在飞书继续。")
+        elif cmd in ("/日报", "/report"):
+            t = asyncio.create_task(self.report(arg))  # in the background: chatting stays available
+            self._bg.add(t)
+            t.add_done_callback(self._bg.discard)
         elif cmd == "/dirs":
             lines = [f"- `{k}` → `{v}`" for k, v in sorted(self.cfg.dirs.items())]
             await self.reply("**常用目录**\n" + ("\n".join(lines) or "（无）"))

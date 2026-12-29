@@ -29,10 +29,16 @@ class TurnView:
     done: bool = False
     footer: str = ""
     session_id: str = ""
+    dirty: bool = False
 
     # --- ACP updates --------------------------------------------------
     def apply(self, update: dict) -> bool:
-        """Fold one session/update into the view; return True if it changed."""
+        """Fold one session/update into the view; return True (and mark dirty) if it changed."""
+        changed = self._apply(update)
+        self.dirty = self.dirty or changed
+        return changed
+
+    def _apply(self, update: dict) -> bool:
         kind = update.get("sessionUpdate")
         content = update.get("content") or {}
         if kind == "agent_message_chunk" and content.get("type") == "text":
