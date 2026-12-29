@@ -78,7 +78,7 @@ Unknown `/commands` are passed through to kiro.
 
 ### Daily report (`/日报`)
 
-`/日报` drafts today's report in a separate kiro session (your chat session is untouched), shown as a live card. The draft then arrives as a plain-text message to long-press and copy into Feishu 汇报 (汇报 has no submit API, so ctriterm only writes the draft).
+`/日报` drafts today's report in a separate kiro session (your chat session is untouched), shown as a live card. The draft then arrives as one message per 汇报 field (今日总结, 明日计划, 需要协调与帮助 when not empty), written as nested lists, so each can be copied into its own box in Feishu 汇报 (汇报 has no submit API, so ctriterm only writes the draft).
 
 Material, all gathered locally:
 

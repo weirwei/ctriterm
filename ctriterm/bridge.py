@@ -15,7 +15,7 @@ from .card import TurnView, card_json
 from .config import (HOME, SOCK_PATH, Config, State, expand, find_session_cwd, forks_since, pid_alive,
                      resolve_session, short_id)
 from .feishu import Feishu
-from .report import collect as collect_report
+from .report import collect as collect_report, split_sections
 
 log = logging.getLogger("ctriterm.bridge")
 
@@ -205,7 +205,7 @@ class Bridge:
                 if revise:
                     sid = self.state.report_session_id
                     await client.load_session(sid, str(REPORT_DIR))
-                    prompt = f"按下面的意见修改日报，输出修改后的完整日报正文（规则同前）：\n{arg}"
+                    prompt = f"按下面的意见修改日报，按原来的输出格式（三个段标记 + 多级列表）输出修改后的完整日报：\n{arg}"
                 else:
                     await self.reply("📝 正在收集今天的素材（kiro 会话、git 提交、飞书消息）…")
                     exclude = set(self.state.report_sessions)
@@ -220,11 +220,14 @@ class Bridge:
                     self.state.report_sessions = (self.state.report_sessions + [sid])[-50:]
                     self.state.save()
                 view.session_id = sid
-                hint = ("📝 日报草稿见下一条消息（纯文本，长按复制）。\n"
-                        "要修改就发 `/日报 <修改意见>`，例如 `/日报 项目协作那条改成已发布`。")
-                ok, draft = await self.card_turn(client, sid, prompt, None, view, final_body=hint)
-                if ok and draft:
-                    await self.feishu.send_text(self.state.chat_id, draft, self.owner)
+                ok, draft = await self.card_turn(client, sid, prompt, None, view, final_body="📝 日报草稿已生成")
+                sections = split_sections(draft) if ok else []
+                if sections:
+                    order = "、".join(name or "日报" for name, _ in sections)
+                    await self.reply(f"📝 下面 {len(sections)} 条依次是：{order}。每条复制后贴进汇报对应的框。\n"
+                                     "要修改就发 `/日报 <修改意见>`，例如 `/日报 项目协作那条改成已发布`。")
+                    for _, body in sections:
+                        await self.feishu.send(self.state.chat_id, body, self.owner)
             except Exception as e:
                 log.exception("report failed")
                 await self.reply(f"❌ 日报生成失败：{e}")

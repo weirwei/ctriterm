@@ -229,12 +229,51 @@ async def collect(cfg, owner_open_id: str, exclude_sessions: set[str]) -> tuple[
     return "\n".join(parts), notes
 
 
+SECTIONS = ("今日总结", "明日计划", "需要协调与帮助")
+
 REPORT_RULES = """## 写作要求
-- 严格沿用上一份日报的结构和条目写法：「今日总结」「明日计划」「需要协调与帮助」三段；今日总结先写产品名，再写「进行中：」，每个事项一行，状态写在事项后面（如 开发中 / 开发完成 / 已发布 / 方案设计中 / 无进度）。
-- 以上一份日报的条目为底稿：今天有进展的更新状态或补充子项；今天新出现的事项按同样写法加上；已发布且今天没有动静的条目可以去掉。
+- 内容以上一份日报为底稿（上面的文字是从卡片里抽出来的，列表层级丢了，请按事项之间的从属关系恢复层级）：今天有进展的更新状态或补充子项；今天新出现的事项按同样写法加上；已发布且今天没有动静的条目可以去掉。
 - 只写素材里有依据的内容，不要编造进度。拿不准的状态在行尾标「（待确认）」。
 - 用业务语言描述做了什么，不写代码细节、文件名、提交哈希、会话 ID。
-- 明日计划：延续进行中的事项。
-- 需要协调与帮助：素材里没有明确的求助就留空。
-- 不要调用任何工具，直接输出日报正文：纯文本，不用 Markdown 标题、加粗或代码块，不要任何开场白或解释。
-- 三段的标题依次写成「今日总结:」「明日计划:」「需要协调与帮助:」，各占一行。"""
+- 明日计划：延续进行中的事项；需要协调与帮助：素材里没有明确的求助就留空。
+- 不要调用任何工具，不要开场白或解释。
+
+## 输出格式（严格遵守，会被程序按段拆开分别粘贴）
+三段依次输出，每段以单独一行的段标记开头：【今日总结】【明日计划】【需要协调与帮助】。段标记下面是该段正文，用 Markdown 多级列表：
+- 产品名单独一行（如「词元万象」），今日总结里接着一行「进行中：」；这两行是普通文字，不是列表项。
+- 一级事项用编号列表「1. 」；它的子事项缩进 4 个空格，也用编号列表「1. 」；再下一层缩进 8 个空格，用「- 」。
+- 状态写在事项末尾，和事项之间空一格，如「选题审批总览支持总编审批 已发布」。
+- 不要加粗、标题、代码块或表格；某段没有内容时，段标记下面空着。
+
+示例：
+【今日总结】
+词元万象
+进行中：
+1. 项目协作 三期 开发中
+    1. 我的项目编辑列表补了 IP 列，单元格可以直接改 开发完成
+    2. 选题审批总览支持总编审批 开发完成
+        - 快速筛选改成审题、内容、精修三种待审批状态
+    3. 群消息太多影响日常工作 问题 方案设计中
+【明日计划】
+词元万象
+1. 项目协作 三期
+【需要协调与帮助】
+"""
+
+
+def split_sections(draft: str) -> list[tuple[str, str]]:
+    """Split the draft on 【段标记】 lines into (section, body); empty bodies dropped.
+    Falls back to one unnamed section when no markers are found."""
+    parts, current, buf = [], None, []
+    for line in draft.splitlines():
+        m = re.fullmatch(r"\s*【(.+?)】\s*[:：]?\s*", line)
+        if m and m.group(1) in SECTIONS:
+            if current is not None:
+                parts.append((current, "\n".join(buf).strip()))
+            current, buf = m.group(1), []
+        else:
+            buf.append(line)
+    if current is None:
+        return [("", draft.strip())] if draft.strip() else []
+    parts.append((current, "\n".join(buf).strip()))
+    return [(name, body) for name, body in parts if body]
