@@ -209,7 +209,7 @@ class Bridge:
                 else:
                     await self.reply("📝 正在收集今天的素材（kiro 会话、git 提交、飞书消息）…")
                     exclude = set(self.state.report_sessions)
-                    prompt, notes = await collect_report(self.cfg, self.owner, exclude)
+                    prompt, notes = await collect_report(self.cfg, self.owner, exclude, (self.state.chat_id,))
                     if arg:
                         prompt += f"\n\n## 额外要求\n{arg}"
                     if notes:

@@ -167,31 +167,33 @@ async def my_messages(lark_cli: str, open_id: str, start: dt.datetime, end: dt.d
             return [], "缺少 search:message 授权，未收集飞书聊天记录"
         return [], f"飞书聊天记录获取失败：{err.get('message', '')[:120]}"
     items = (d.get("data") or {}).get("messages") or (d.get("data") or {}).get("items") or []
-    by_chat: dict[str, list[str]] = {}
+    by_chat: dict[str, list[tuple[str, str]]] = {}
     for m in items:
         chat = m.get("chat_id", "")
-        if chat in exclude_chats:
+        if chat in exclude_chats or m.get("msg_type") in ("interactive", "sticker"):
             continue
-        name = m.get("chat_name") or m.get("chat_id") or "未知会话"
-        text = (m.get("content") or "").strip().replace("\n", " ")
-        if not text or m.get("msg_type") == "interactive":
+        text = re.sub(r"!\[[^\]]*\]\(img_[^)]*\)|\[Image:\s*img_[^\]]*\]", "[图片]", m.get("content") or "")
+        text = text.replace("[Sticker]", "").strip().replace("\n", " ")
+        if not text or text == "[图片]":
             continue
-        when = str(m.get("create_time", ""))[-5:]
-        by_chat.setdefault(name, []).append(f"  [{when}] {text[:MAX_CHAT_CHARS]}")
+        by_chat.setdefault(chat, []).append((str(m.get("create_time", "")), text[:MAX_CHAT_CHARS]))
     lines, n = [], 0
-    for name, msgs in by_chat.items():
-        lines.append(f"- {name}")
-        for line in reversed(msgs):  # oldest first within a chat
+    # chats in order of first activity; messages oldest first (search results are not time-ordered)
+    for i, (chat, msgs) in enumerate(sorted(by_chat.items(), key=lambda kv: min(t for t, _ in kv[1])), 1):
+        lines.append(f"- 会话 {i}（{len(msgs)} 条）")
+        for when, text in sorted(msgs):
             if n >= MAX_CHAT_MSGS:
                 break
-            lines.append(line)
+            lines.append(f"  [{when[-5:]}] {text}")
             n += 1
     return lines, ""
 
 
 # ---------------------------------------------------------------- prompt
-async def collect(cfg, owner_open_id: str, exclude_sessions: set[str]) -> tuple[str, list[str]]:
-    """Build the drafting prompt. Returns (prompt, notes about missing material)."""
+async def collect(cfg, owner_open_id: str, exclude_sessions: set[str],
+                  bot_chats: tuple[str, ...] = ()) -> tuple[str, list[str]]:
+    """Build the drafting prompt. Returns (prompt, notes about missing material).
+    `bot_chats` (the chat with this bot) are skipped: those messages are already in the kiro sessions."""
     start, end = today_bounds()
     notes: list[str] = []
     sessions = kiro_sessions(start, exclude_sessions)
@@ -199,7 +201,7 @@ async def collect(cfg, owner_open_id: str, exclude_sessions: set[str]) -> tuple[
     commits, (prev_time, prev), (chat_lines, chat_problem) = await asyncio.gather(
         git_commits(repos, start),
         last_report(cfg.lark_cli, cfg.report_chat_id, cfg.report_title),
-        my_messages(cfg.lark_cli, owner_open_id, start, end, {cfg.report_chat_id, *cfg.report_exclude_chats}),
+        my_messages(cfg.lark_cli, owner_open_id, start, end, {cfg.report_chat_id, *cfg.report_exclude_chats, *bot_chats}),
     )
     if chat_problem:
         notes.append(chat_problem)
@@ -223,7 +225,7 @@ async def collect(cfg, owner_open_id: str, exclude_sessions: set[str]) -> tuple[
         parts += [f"  - {line}" for line in lines]
     if not commits:
         parts.append("（无）")
-    parts += ["", "## 今天我在飞书发的消息（按会话）"]
+    parts += ["", "## 今天我在飞书发的消息（按会话分组，会话名称不可见；这些是沟通记录，能反映答疑、对齐需求、跟进反馈等工作）"]
     parts += chat_lines or [f"（{chat_problem or '无'}）"]
     parts += ["", REPORT_RULES]
     return "\n".join(parts), notes
